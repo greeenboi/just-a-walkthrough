@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	chainAutoMatches,
 	clearTourProgress,
@@ -53,6 +53,60 @@ describe("orchestrator registry", () => {
 });
 
 describe("startAutoMatches", () => {
+	it("continues when session storage is unavailable", async () => {
+		addTarget("storage-target");
+		registerTour({
+			id: "storage-safe",
+			match: "/storage",
+			oncePerSession: true,
+			steps: [{ selector: "#storage-target", waitMs: 0 }],
+		});
+		const originalGet = Storage.prototype.getItem;
+		const originalSet = Storage.prototype.setItem;
+		const getSpy = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (key) {
+				if (key.startsWith("__wt_session_started:"))
+					throw new Error("storage blocked");
+				return originalGet.call(this, key);
+			});
+		const setSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (key, value) {
+				if (key.startsWith("__wt_session_started:"))
+					throw new Error("storage blocked");
+				return originalSet.call(this, key, value);
+			});
+
+		await expect(startAutoMatches({ pathname: "/storage" })).resolves.toEqual([
+			"storage-safe",
+		]);
+		getSpy.mockRestore();
+		setSpy.mockRestore();
+	});
+
+	it("does not start a tour after its route match is aborted during a condition", async () => {
+		addTarget("abort-target");
+		let releaseCondition!: (allowed: boolean) => void;
+		registerTour({
+			id: "aborted-route",
+			match: "/abort",
+			condition: () =>
+				new Promise<boolean>((resolve) => {
+					releaseCondition = resolve;
+				}),
+			steps: [{ selector: "#abort-target", waitMs: 0 }],
+		});
+		const controller = new AbortController();
+		const pending = startAutoMatches({
+			pathname: "/abort",
+			signal: controller.signal,
+		});
+		controller.abort();
+		releaseCondition(true);
+		await expect(pending).resolves.toEqual([]);
+	});
+
 	it("starts only auto tours and respects firstOnly", async () => {
 		addTarget("t");
 		registerTours([

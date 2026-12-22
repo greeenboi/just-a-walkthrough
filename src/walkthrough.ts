@@ -45,6 +45,30 @@ import { recordDebug } from "./debug";
 // Runtime guard for SSR / non-DOM environments (e.g. during server rendering or certain test contexts)
 const hasDOM = typeof window !== "undefined" && typeof document !== "undefined";
 
+const bodyScrollLocks = new WeakMap<
+	HTMLElement,
+	{ count: number; overflow: string }
+>();
+
+function lockBodyScroll(body: HTMLElement) {
+	const lock = bodyScrollLocks.get(body);
+	if (lock) {
+		lock.count++;
+		return;
+	}
+	bodyScrollLocks.set(body, { count: 1, overflow: body.style.overflow });
+	body.style.overflow = "hidden";
+}
+
+function unlockBodyScroll(body: HTMLElement) {
+	const lock = bodyScrollLocks.get(body);
+	if (!lock) return;
+	lock.count--;
+	if (lock.count > 0) return;
+	if (body.style.overflow === "hidden") body.style.overflow = lock.overflow;
+	bodyScrollLocks.delete(body);
+}
+
 /**
  * Logical color roles used by the `shadcn` theme. Each maps to a shadcn/ui design-token
  * CSS custom property (overridable via {@link WalkthroughOptions.themeVars}).
@@ -165,10 +189,29 @@ export interface WalkthroughStep {
 	required?: boolean;
 }
 
+/** Labels used by the built-in navigation and progress indicator. */
+export interface WalkthroughLabels {
+	back: string;
+	skip: string;
+	next: string;
+	done: string;
+	progress: (currentStep: number, totalSteps: number) => string;
+}
+
+const DEFAULT_LABELS: WalkthroughLabels = {
+	back: "Back",
+	skip: "Skip",
+	next: "Next",
+	done: "Done",
+	progress: (current, total) => `Step ${current} of ${total}`,
+};
+
 /**
  * Configuration options applied to a walkthrough instance.
  */
 export interface WalkthroughOptions {
+	/** Override built-in navigation and progress text for localization or product voice. */
+	labels?: Partial<WalkthroughLabels>;
 	/** Backdrop darkness (0..1). Default: 0.55. */
 	backdropOpacity?: number;
 	/** Base z-index for the root overlay. Default: 9999. */
@@ -248,6 +291,7 @@ interface InternalStep extends WalkthroughStep {
 }
 
 type InternalResolvedOptions = {
+	labels: WalkthroughLabels;
 	backdropOpacity: number;
 	zIndex: number;
 	keyboard: boolean;
@@ -312,6 +356,10 @@ export class Walkthrough {
 	private keyHandler = (e: KeyboardEvent) => this.onKey(e);
 	private mutationObserver?: MutationObserver;
 	private focusTrapDisposer?: () => void;
+	private navigationVersion = 0;
+	private targetClickCleanup?: () => void;
+	private previouslyFocused: HTMLElement | null = null;
+	private scrollLockBody?: HTMLElement;
 
 	/**
 	 * Create a new walkthrough.
@@ -319,8 +367,26 @@ export class Walkthrough {
 	 * @param options Optional configuration.
 	 */
 	constructor(steps: WalkthroughStep[], options: WalkthroughOptions = {}) {
+		for (const [index, step] of steps.entries()) {
+			if (!step || typeof step.selector !== "string" || !step.selector.trim()) {
+				throw new TypeError(
+					`Walkthrough step ${index + 1} requires a non-empty selector`,
+				);
+			}
+			if (hasDOM) {
+				try {
+					document.querySelector(step.selector);
+				} catch (error) {
+					throw new TypeError(
+						`Invalid selector in walkthrough step ${index + 1}: ${step.selector}`,
+						{ cause: error },
+					);
+				}
+			}
+		}
 		this.steps = steps.map((s) => ({ ...s }));
 		this.opts = {
+			labels: { ...DEFAULT_LABELS, ...options.labels },
 			backdropOpacity: options.backdropOpacity ?? 0.55,
 			zIndex: options.zIndex ?? 9999,
 			keyboard: options.keyboard ?? true,
@@ -374,6 +440,10 @@ export class Walkthrough {
 			return;
 		}
 		this.active = true;
+		this.previouslyFocused =
+			document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		__registerActive(this);
 		this.buildDom();
 		recordDebug("walkthrough", "start", this.opts.tourId || "<anon>", {
@@ -382,7 +452,10 @@ export class Walkthrough {
 			resume: this.opts.resume,
 			persist: this.opts.persistProgress,
 		});
-		if (!this.opts.allowBodyScroll) document.body.style.overflow = "hidden";
+		if (!this.opts.allowBodyScroll) {
+			this.scrollLockBody = document.body;
+			lockBodyScroll(this.scrollLockBody);
+		}
 		if (hasDOM) {
 			window.addEventListener("resize", this.resizeHandler, { passive: true });
 			window.addEventListener("scroll", this.scrollHandler, true);
@@ -418,11 +491,14 @@ export class Walkthrough {
 	 */
 	async go(i: number): Promise<void> {
 		if (!this.active) return;
+		const version = ++this.navigationVersion;
+		this.clearTargetClickListener();
 		if (i < 0 || i >= this.steps.length) return this.finish();
 		// after previous
 		if (this.index >= 0) {
 			const prev = this.steps[this.index];
 			if (prev.afterStep) await prev.afterStep();
+			if (!this.isCurrentNavigation(version)) return;
 		}
 		this.index = i;
 		recordDebug("walkthrough", "step", this.opts.tourId || "<anon>", {
@@ -433,7 +509,11 @@ export class Walkthrough {
 		__emitActive();
 		const step = this.steps[this.index];
 		if (step.beforeStep) await step.beforeStep();
-		step._el = await this.resolveElement(step);
+		if (!this.isCurrentNavigation(version)) return;
+		step._el = await this.resolveElement(step, () =>
+			this.isCurrentNavigation(version),
+		);
+		if (!this.isCurrentNavigation(version)) return;
 		if (!step._el) {
 			recordDebug(
 				"walkthrough",
@@ -455,6 +535,15 @@ export class Walkthrough {
 		});
 		this.renderStep(step);
 		this.saveProgress();
+	}
+
+	private isCurrentNavigation(version: number): boolean {
+		return this.active && this.navigationVersion === version;
+	}
+
+	private clearTargetClickListener() {
+		this.targetClickCleanup?.();
+		this.targetClickCleanup = undefined;
 	}
 
 	/** Advance to next step. */
@@ -505,6 +594,7 @@ export class Walkthrough {
 	 */
 	private async resolveElement(
 		step: InternalStep,
+		isCurrent: () => boolean,
 	): Promise<HTMLElement | null> {
 		const waitMs = Math.max(
 			0,
@@ -512,6 +602,7 @@ export class Walkthrough {
 		);
 		// Fast path: no waiting requested -> single immediate lookup
 		if (waitMs === 0) {
+			if (!isCurrent()) return null;
 			return (
 				(document.querySelector(step.selector) as HTMLElement | null) || null
 			);
@@ -519,6 +610,7 @@ export class Walkthrough {
 		const deadline = Date.now() + waitMs;
 		const poll = Math.max(1, this.opts.stepPollIntervalMs);
 		while (Date.now() <= deadline) {
+			if (!isCurrent()) return null;
 			const el = document.querySelector(step.selector) as HTMLElement | null;
 			if (el) return el;
 			await new Promise((r) => setTimeout(r, poll));
@@ -597,7 +689,6 @@ export class Walkthrough {
 		const tooltip = document.createElement("div");
 		tooltip.className = "wt-tooltip";
 		tooltip.style.position = "fixed";
-		tooltip.style.maxWidth = "340px";
 		tooltip.style.pointerEvents = "auto";
 		tooltip.style.display = "flex";
 		tooltip.style.flexDirection = "column";
@@ -616,6 +707,10 @@ export class Walkthrough {
 			tooltip.style.position = "fixed";
 			tooltip.style.pointerEvents = "auto";
 		}
+		tooltip.style.maxWidth = "min(340px, calc(100vw - 16px))";
+		tooltip.style.maxHeight = "calc(100vh - 16px)";
+		tooltip.style.boxSizing = "border-box";
+		tooltip.style.overflowY = "auto";
 		if (this.opts.tooltipClass)
 			tooltip.classList.add(
 				...this.opts.tooltipClass.split(/\s+/).filter(Boolean),
@@ -680,6 +775,7 @@ export class Walkthrough {
     .wt-tooltip button:hover { background:#4f46e5; }
     .wt-tooltip button.wt-secondary { background:#374151; }
     .wt-tooltip button.wt-secondary:hover { background:#4b5563; }
+    @media(prefers-reduced-motion:reduce){.wt-ring{transition:none!important}}
     @media(prefers-color-scheme:light){
       .wt-tooltip { background:#ffffffF2; color:#111827; border-color:#e5e7eb; }
       .wt-tooltip button.wt-secondary { background:#e5e7eb; color:#111827; }
@@ -709,6 +805,7 @@ export class Walkthrough {
     .wt-tooltip button:hover { filter:brightness(0.95); }
     .wt-tooltip button.wt-secondary { background:transparent; color:${popoverFg}; border:1px solid ${border}; }
     .wt-tooltip button.wt-secondary:hover { background:${border}; }
+    @media(prefers-reduced-motion:reduce){.wt-ring{transition:none!important}}
     `;
 	}
 
@@ -736,10 +833,12 @@ export class Walkthrough {
 		}
 		if (this.opts.advanceOnTargetClick) {
 			const listener = () => {
-				step._el?.removeEventListener("click", listener);
-				this.next();
+				this.clearTargetClickListener();
+				void this.next();
 			};
-			step._el.addEventListener("click", listener, { once: true });
+			step._el.addEventListener("click", listener);
+			this.targetClickCleanup = () =>
+				step._el?.removeEventListener("click", listener);
 		}
 	}
 
@@ -786,6 +885,42 @@ export class Walkthrough {
 		tooltip.innerHTML = "";
 		live.textContent = step.title || "";
 		let firstFocusableBefore: HTMLElement | null = null;
+		const progressLabel = this.opts.labels.progress(
+			this.index + 1,
+			this.steps.length,
+		);
+		const progress = document.createElement("div");
+		progress.className = "wt-progress";
+		progress.setAttribute("role", "progressbar");
+		progress.setAttribute("aria-valuemin", "1");
+		progress.setAttribute("aria-valuemax", String(this.steps.length));
+		progress.setAttribute("aria-valuenow", String(this.index + 1));
+		progress.setAttribute("aria-label", progressLabel);
+		progress.style.display = "flex";
+		progress.style.alignItems = "center";
+		progress.style.gap = "10px";
+		progress.style.fontSize = "12px";
+		const progressText = document.createElement("span");
+		progressText.className = "wt-progress-label";
+		progressText.textContent = progressLabel;
+		const progressTrack = document.createElement("span");
+		progressTrack.className = "wt-progress-track";
+		progressTrack.style.display = "block";
+		progressTrack.style.flex = "1";
+		progressTrack.style.height = "4px";
+		progressTrack.style.overflow = "hidden";
+		progressTrack.style.borderRadius = "999px";
+		progressTrack.style.background = "rgba(127,127,127,0.35)";
+		const progressFill = document.createElement("span");
+		progressFill.className = "wt-progress-fill";
+		progressFill.style.display = "block";
+		progressFill.style.width = `${((this.index + 1) / this.steps.length) * 100}%`;
+		progressFill.style.height = "100%";
+		progressFill.style.background =
+			this.opts.theme === "shadcn" ? this.tokenColor("primary") : "#6366f1";
+		progressTrack.appendChild(progressFill);
+		progress.append(progressText, progressTrack);
+		tooltip.appendChild(progress);
 
 		const defaultNav = () => {
 			const nav = document.createElement("div");
@@ -793,18 +928,18 @@ export class Walkthrough {
 			if (this.index > 0) {
 				const back = document.createElement("button");
 				back.className = "wt-secondary";
-				back.textContent = "Back";
+				back.textContent = this.opts.labels.back;
 				back.addEventListener("click", () => this.prev());
 				nav.appendChild(back);
 			}
 			const skip = document.createElement("button");
 			skip.className = "wt-secondary";
-			skip.textContent = "Skip";
+			skip.textContent = this.opts.labels.skip;
 			skip.addEventListener("click", () => this.skip("user-skip"));
 			nav.appendChild(skip);
 			const next = document.createElement("button");
 			const last = this.index === this.steps.length - 1;
-			next.textContent = last ? "Done" : "Next";
+			next.textContent = last ? this.opts.labels.done : this.opts.labels.next;
 			next.addEventListener("click", () =>
 				last ? this.finish() : this.next(),
 			);
@@ -904,8 +1039,15 @@ export class Walkthrough {
 		if (!hasDOM || typeof window === "undefined") return;
 		const rect = target.getBoundingClientRect();
 		const gap = 14;
-		const tw = tooltip.offsetWidth || 320;
-		const th = tooltip.offsetHeight || 140;
+		const viewportPadding = 8;
+		const tw = Math.min(
+			tooltip.offsetWidth || 320,
+			Math.max(1, window.innerWidth - viewportPadding * 2),
+		);
+		const th = Math.min(
+			tooltip.offsetHeight || 140,
+			Math.max(1, window.innerHeight - viewportPadding * 2),
+		);
 		// Strategies preference: bottom, top, right, left.
 		let top = rect.bottom + gap;
 		let left = rect.left + (rect.width - tw) / 2;
@@ -948,12 +1090,12 @@ export class Walkthrough {
 		// fallback clamp
 		if (!placed) {
 			top = Math.min(
-				Math.max(4, rect.bottom + gap),
-				window.innerHeight - th - 4,
+				Math.max(viewportPadding, rect.bottom + gap),
+				Math.max(viewportPadding, window.innerHeight - th - viewportPadding),
 			);
 			left = Math.min(
-				Math.max(4, rect.left + (rect.width - tw) / 2),
-				window.innerWidth - tw - 4,
+				Math.max(viewportPadding, rect.left + (rect.width - tw) / 2),
+				Math.max(viewportPadding, window.innerWidth - tw - viewportPadding),
 			);
 		}
 		tooltip.style.top = `${top}px`;
@@ -972,7 +1114,22 @@ export class Walkthrough {
 
 	/** Keyboard handler for global navigation / dismissal keys. */
 	private onKey(e: KeyboardEvent) {
-		if (!this.active) return;
+		if (!this.active || e.defaultPrevented) return;
+		const target = e.target;
+		if (!(target instanceof Node)) return;
+		const targetElement =
+			target instanceof Element ? target : target.parentElement;
+		if (
+			targetElement?.closest(
+				"input, textarea, select, [contenteditable='true'], [role='combobox']",
+			)
+		)
+			return;
+		if (
+			e.key === "Enter" &&
+			targetElement?.closest("button, a[href], [role='button']")
+		)
+			return;
 		switch (e.key) {
 			case "Escape":
 				this.skip("esc");
@@ -991,7 +1148,12 @@ export class Walkthrough {
 	private cleanup() {
 		if (!this.active) return;
 		this.active = false;
-		if (!this.opts.allowBodyScroll) document.body.style.overflow = "";
+		this.navigationVersion++;
+		this.clearTargetClickListener();
+		if (this.scrollLockBody) {
+			unlockBodyScroll(this.scrollLockBody);
+			this.scrollLockBody = undefined;
+		}
 		if (hasDOM) {
 			window.removeEventListener("resize", this.resizeHandler);
 			window.removeEventListener("scroll", this.scrollHandler, true);
@@ -1000,6 +1162,8 @@ export class Walkthrough {
 		this.teardownFocusTrap();
 		this.mutationObserver?.disconnect();
 		if (this.root?.parentNode) this.root.parentNode.removeChild(this.root);
+		if (this.previouslyFocused?.isConnected) this.previouslyFocused.focus();
+		this.previouslyFocused = null;
 		recordDebug("walkthrough", "cleanup", this.opts.tourId || "<anon>", {
 			index: this.index,
 		});
@@ -1105,6 +1269,9 @@ export class Walkthrough {
 	 * regressions (e.g. a negative `stepWaitMs` or a zero poll interval tight loop).
 	 */
 	updateOptions(partial: Partial<WalkthroughOptions>) {
+		const allowBodyScrollChanged =
+			partial.allowBodyScroll !== undefined &&
+			partial.allowBodyScroll !== this.opts.allowBodyScroll;
 		const themeChanged =
 			partial.theme !== undefined && partial.theme !== this.opts.theme;
 		const clean: Record<string, unknown> = {};
@@ -1115,9 +1282,21 @@ export class Walkthrough {
 			...this.opts,
 			...(clean as Partial<InternalResolvedOptions>),
 		};
+		if (partial.labels) {
+			this.opts.labels = { ...this.opts.labels, ...partial.labels };
+		}
 		// Re-apply constructor clamping.
 		this.opts.stepWaitMs = Math.max(0, this.opts.stepWaitMs);
 		this.opts.stepPollIntervalMs = Math.max(0, this.opts.stepPollIntervalMs);
+		if (this.active && allowBodyScrollChanged) {
+			if (this.opts.allowBodyScroll && this.scrollLockBody) {
+				unlockBodyScroll(this.scrollLockBody);
+				this.scrollLockBody = undefined;
+			} else if (!this.opts.allowBodyScroll && !this.scrollLockBody) {
+				this.scrollLockBody = document.body;
+				lockBodyScroll(this.scrollLockBody);
+			}
+		}
 		recordDebug("walkthrough", "update-options", this.opts.tourId || "<anon>", {
 			keys: Object.keys(clean),
 			themeChanged,

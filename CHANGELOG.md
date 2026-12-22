@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+### Added
+
+- Framework-neutral `just-a-walkthrough/core`, React `just-a-walkthrough/react`, and
+  `just-a-walkthrough/debug` entry points with ESM and CommonJS support.
+- Built-in step progress and configurable labels for localized navigation.
+- Package export smoke tests covering framework-neutral, React, debug, ESM, and CJS use.
+
+### Changed
+
+- Improved tooltip sizing for small viewports, focus restoration, reduced-motion handling,
+  and keyboard behavior around form controls.
+- The dev panel now reports action errors and fits within narrow viewports.
+- React and type-only test dependencies are correctly classified and pinned for CI.
+
+### Fixed
+
+- Prevented stale asynchronous navigation and old target click handlers from advancing a
+  different step; invalid selectors now fail before a tour activates.
+- Preserved body scroll styles across overlapping tours and handled unavailable session
+  storage without aborting orchestration.
+- Aborted route matches no longer start after route cleanup; trigger listeners now support
+  multiple owners and late registrations.
+- Corrected package subpath resolution and CommonJS file extensions.
+
+## [0.2.1] - 2026-07-26
+
 ### Added
 
 - Click triggers: `trigger: 'click'` tours plus a `data-wt-start="<id>"` attribute and
@@ -137,5 +165,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development and publishing guidelines
 - Accessibility notes and best practices
 
-[unreleased]: https://github.com/greeenboi/just-a-walkthrough/compare/v0.1.0...HEAD
+[unreleased]: https://github.com/greeenboi/just-a-walkthrough/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/greeenboi/just-a-walkthrough/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/greeenboi/just-a-walkthrough/releases/tag/v0.2.1
 [0.1.0]: https://github.com/greeenboi/just-a-walkthrough/releases/tag/v0.1.0
