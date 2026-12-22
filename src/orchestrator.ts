@@ -71,6 +71,26 @@ interface InternalRegisteredTour extends RegisteredTour {}
 
 const registry: InternalRegisteredTour[] = [];
 
+const sessionStartedInMemory = new Set<string>();
+
+function wasStartedThisSession(id: string): boolean {
+	if (sessionStartedInMemory.has(id)) return true;
+	try {
+		return sessionStorage.getItem(`__wt_session_started:${id}`) === "1";
+	} catch {
+		return false;
+	}
+}
+
+function markStartedThisSession(id: string) {
+	sessionStartedInMemory.add(id);
+	try {
+		sessionStorage.setItem(`__wt_session_started:${id}`, "1");
+	} catch {
+		recordDebug("orchestrator", "session-storage-unavailable", id);
+	}
+}
+
 /**
  * Register (or replace) a single tour. Replaces existing definition if ids collide.
  *
@@ -80,6 +100,7 @@ export function registerTour(tour: RegisteredTour) {
 	const existingIdx = registry.findIndex((t) => t.id === tour.id);
 	if (existingIdx >= 0) registry.splice(existingIdx, 1, tour);
 	else registry.push(tour);
+	syncTriggerEvents();
 	recordDebug("orchestrator", "register", tour.id, { match: tour.match });
 }
 
@@ -96,6 +117,7 @@ export function listTours() {
 /** Remove all registered tours (no effect on persisted progress). */
 export function clearTours() {
 	registry.splice(0, registry.length);
+	syncTriggerEvents();
 	recordDebug("orchestrator", "clear", "all");
 }
 
@@ -117,7 +139,12 @@ function matchPath(
 		if (pattern.endsWith("*")) return pathname.startsWith(pattern.slice(0, -1));
 		return pathname === pattern;
 	}
-	if (pattern instanceof RegExp) return pattern.test(pathname);
+	if (pattern instanceof RegExp) {
+		pattern.lastIndex = 0;
+		const matched = pattern.test(pathname);
+		pattern.lastIndex = 0;
+		return matched;
+	}
 	return pattern(pathname);
 }
 
@@ -155,6 +182,8 @@ export interface StartMatchOptions {
 	pathname: string;
 	/** If true, start only the first auto match; else all auto matches sequentially via chaining. */
 	firstOnly?: boolean;
+	/** Abort pending route matching/conditions before a tour starts. */
+	signal?: AbortSignal;
 }
 
 /** Start matching auto tours for a given pathname. Returns started tour IDs. */
@@ -169,13 +198,15 @@ export interface StartMatchOptions {
 export async function startAutoMatches({
 	pathname,
 	firstOnly,
+	signal,
 }: StartMatchOptions): Promise<string[]> {
 	const matches = findMatchingTours(pathname).filter(
 		(t) => (t.trigger ?? "auto") === "auto",
 	);
 	const started: string[] = [];
 	for (const tour of matches) {
-		const id = await maybeStartTour(tour);
+		if (signal?.aborted) break;
+		const id = await maybeStartTour(tour, { signal });
 		if (id) {
 			started.push(id);
 			if (firstOnly) break;
@@ -192,7 +223,10 @@ export async function startAutoMatches({
  */
 async function maybeStartTour(
 	tour: RegisteredTour,
-	{ ignoreGating = false }: { ignoreGating?: boolean } = {},
+	{
+		ignoreGating = false,
+		signal,
+	}: { ignoreGating?: boolean; signal?: AbortSignal } = {},
 ): Promise<string | null> {
 	const {
 		id,
@@ -203,8 +237,7 @@ async function maybeStartTour(
 	} = tour;
 	const tourId = options?.tourId || id;
 	if (!ignoreGating) {
-		if (oncePerSession && sessionStorage.getItem(`__wt_session_started:${id}`))
-			return null;
+		if (oncePerSession && wasStartedThisSession(id)) return null;
 		// Only skip previously completed tours when skipIfCompleted is true (default).
 		if (skipIfCompleted && options?.persistProgress && isTourCompleted(tourId))
 			return null;
@@ -213,12 +246,11 @@ async function maybeStartTour(
 			return null;
 		}
 	}
+	if (signal?.aborted) return null;
 	recordDebug("orchestrator", "start", id, { skipIfCompleted, ignoreGating });
 	// Preserve existing tourId override if provided, else default to id for persistence.
 	startWalkthrough(tour.steps, { tourId, ...options });
-	try {
-		sessionStorage.setItem(`__wt_session_started:${id}`, "1");
-	} catch {}
+	markStartedThisSession(id);
 	return id;
 }
 
@@ -228,9 +260,43 @@ function isTourRunning(tourId: string): boolean {
 }
 
 // --- Click / DOM trigger binding -------------------------------------------
-let triggersBound = false;
 let delegatedHandler: EventListener | null = null;
-const boundEvents: string[] = [];
+const boundEvents = new Set<string>();
+const triggerLeases = new Set<symbol>();
+
+function syncTriggerEvents() {
+	if (!hasDOM || !delegatedHandler) return;
+	const events = new Set<string>(["click"]);
+	for (const t of registry) {
+		if (t.trigger === "click" && t.triggerEvent) events.add(t.triggerEvent);
+	}
+	for (const eventName of boundEvents) {
+		if (!events.has(eventName)) {
+			document.removeEventListener(eventName, delegatedHandler, true);
+			boundEvents.delete(eventName);
+		}
+	}
+	for (const eventName of events) {
+		if (!boundEvents.has(eventName)) {
+			document.addEventListener(eventName, delegatedHandler, true);
+			boundEvents.add(eventName);
+		}
+	}
+}
+
+function deactivateTriggers() {
+	if (delegatedHandler) {
+		boundEvents.forEach((eventName) =>
+			document.removeEventListener(
+				eventName,
+				delegatedHandler as EventListener,
+				true,
+			),
+		);
+	}
+	delegatedHandler = null;
+	boundEvents.clear();
+}
 
 /**
  * Start a tour by id via the explicit-trigger path (used by click triggers and
@@ -269,46 +335,43 @@ function handleTriggerEvent(e: Event): void {
 	for (const t of registry) {
 		if (t.trigger !== "click" || !t.triggerSelector) continue;
 		if ((t.triggerEvent ?? "click") !== e.type) continue;
-		if (target.closest(t.triggerSelector)) {
-			void startTourByTrigger(t.id);
-			return;
+		try {
+			if (target.closest(t.triggerSelector)) {
+				void startTourByTrigger(t.id);
+				return;
+			}
+		} catch (error) {
+			recordDebug("orchestrator", "invalid-trigger-selector", t.id, {
+				selector: t.triggerSelector,
+				error: error instanceof Error ? error.message : String(error),
+			});
 		}
 	}
 }
 
 /**
- * Install a single delegated document-level listener that starts tours on click (or a
- * tour's custom `triggerEvent`) and on `data-wt-start` attribute clicks. Idempotent and
- * SSR-guarded. Call once (e.g. from `RouteOrchestrator`); pair with
- * {@link unbindTourTriggers} on teardown.
+ * Install a delegated document-level listener for click triggers. Bindings are
+ * reference-counted; call the returned disposer on teardown. SSR-guarded.
  */
-export function bindTourTriggers(): void {
-	if (!hasDOM || triggersBound) return;
-	const events = new Set<string>(["click"]);
-	for (const t of registry) {
-		if (t.trigger === "click" && t.triggerEvent) events.add(t.triggerEvent);
-	}
-	delegatedHandler = handleTriggerEvent as EventListener;
-	events.forEach((ev) =>
-		document.addEventListener(ev, delegatedHandler as EventListener, true),
-	);
-	boundEvents.splice(0, boundEvents.length, ...events);
-	triggersBound = true;
+export function bindTourTriggers(): () => void {
+	if (!hasDOM) return () => {};
+	const lease = Symbol("walkthrough-trigger-binding");
+	triggerLeases.add(lease);
+	if (!delegatedHandler) delegatedHandler = handleTriggerEvent as EventListener;
+	syncTriggerEvents();
 	recordDebug("orchestrator", "triggers-bound", undefined, {
-		events: [...events],
+		events: [...boundEvents],
 	});
+	return () => {
+		triggerLeases.delete(lease);
+		if (triggerLeases.size === 0) deactivateTriggers();
+	};
 }
 
 /** Remove the delegated trigger listener installed by {@link bindTourTriggers}. */
 export function unbindTourTriggers(): void {
-	if (delegatedHandler) {
-		boundEvents.forEach((ev) =>
-			document.removeEventListener(ev, delegatedHandler as EventListener, true),
-		);
-	}
-	delegatedHandler = null;
-	boundEvents.splice(0, boundEvents.length);
-	triggersBound = false;
+	triggerLeases.clear();
+	deactivateTriggers();
 	recordDebug("orchestrator", "triggers-unbound");
 }
 
@@ -321,12 +384,14 @@ export function unbindTourTriggers(): void {
  */
 export async function chainAutoMatches(
 	pathname: string,
+	signal?: AbortSignal,
 ): Promise<{ ids: string[]; chain: WalkthroughChain | null }> {
 	const matches = findMatchingTours(pathname).filter(
 		(t) => (t.trigger ?? "auto") === "auto",
 	);
 	const prepared: RegisteredTour[] = [];
 	for (const tour of matches) {
+		if (signal?.aborted) break;
 		const {
 			id,
 			condition,
@@ -334,18 +399,14 @@ export async function chainAutoMatches(
 			options,
 			skipIfCompleted = true,
 		} = tour;
-		if (oncePerSession && sessionStorage.getItem(`__wt_session_started:${id}`))
-			continue;
-		if (
-			skipIfCompleted &&
-			options?.persistProgress &&
-			options.tourId &&
-			isTourCompleted(options.tourId)
-		)
+		if (oncePerSession && wasStartedThisSession(id)) continue;
+		const tourId = options?.tourId || id;
+		if (skipIfCompleted && options?.persistProgress && isTourCompleted(tourId))
 			continue;
 		if (condition) {
 			if (!(await condition())) continue;
 		}
+		if (signal?.aborted) break;
 		prepared.push(tour);
 	}
 	if (!prepared.length) {
@@ -355,9 +416,7 @@ export async function chainAutoMatches(
 	const sorted = [...prepared].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 	const ids = sorted.map((s) => s.id);
 	// biome-ignore lint/suspicious/useIterableCallbackReturn: bruh
-	sorted.forEach((t) =>
-		sessionStorage.setItem(`__wt_session_started:${t.id}`, "1"),
-	);
+	sorted.forEach((t) => markStartedThisSession(t.id));
 	const chain = new WalkthroughChain(
 		sorted.map((t) => ({
 			id: t.id,

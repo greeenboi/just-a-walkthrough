@@ -18,6 +18,83 @@ afterEach(() => {
 });
 
 describe("Walkthrough basic behavior", () => {
+	it("preserves body overflow while multiple tours hold the scroll lock", async () => {
+		const one = document.createElement("div");
+		one.id = "lock-one";
+		const two = document.createElement("div");
+		two.id = "lock-two";
+		document.body.append(one, two);
+		document.body.style.overflow = "auto";
+		const first = new Walkthrough([{ selector: "#lock-one" }], {
+			stepWaitMs: 0,
+		});
+		const second = new Walkthrough([{ selector: "#lock-two" }], {
+			stepWaitMs: 0,
+		});
+		await first.start();
+		await second.start();
+		expect(document.body.style.overflow).toBe("hidden");
+		first.finish();
+		expect(document.body.style.overflow).toBe("hidden");
+		second.finish();
+		expect(document.body.style.overflow).toBe("auto");
+	});
+
+	it("rejects invalid selectors before activating a tour", () => {
+		expect(() => new Walkthrough([{ selector: "[" }])).toThrow(
+			/Invalid selector/,
+		);
+		expect(document.querySelector(".wt-root")).toBeNull();
+	});
+
+	it("does not let an old target click advance the current step", async () => {
+		const firstTarget = document.createElement("button");
+		firstTarget.id = "click-step-one";
+		const secondTarget = document.createElement("button");
+		secondTarget.id = "click-step-two";
+		document.body.append(firstTarget, secondTarget);
+		const wt = new Walkthrough(
+			[{ selector: "#click-step-one" }, { selector: "#click-step-two" }],
+			{ advanceOnTargetClick: true, stepWaitMs: 0, scrollIntoView: false },
+		);
+		await wt.start();
+		await wt.next();
+		firstTarget.click();
+		await Promise.resolve();
+		expect(wt.getCurrentIndex()).toBe(1);
+		wt.finish();
+	});
+
+	it("ignores a delayed step hook after a newer navigation wins", async () => {
+		const firstTarget = document.createElement("div");
+		firstTarget.id = "race-step-one";
+		const secondTarget = document.createElement("div");
+		secondTarget.id = "race-step-two";
+		document.body.append(firstTarget, secondTarget);
+		let releaseHook!: () => void;
+		const wt = new Walkthrough(
+			[
+				{
+					selector: "#race-step-one",
+					beforeStep: () =>
+						new Promise<void>((resolve) => {
+							releaseHook = resolve;
+						}),
+				},
+				{ selector: "#race-step-two", title: "Current" },
+			],
+			{ stepWaitMs: 0, scrollIntoView: false },
+		);
+		const starting = wt.start();
+		await wt.go(1);
+		releaseHook();
+		await starting;
+		expect(document.querySelector(".wt-tooltip h3")?.textContent).toBe(
+			"Current",
+		);
+		wt.finish();
+	});
+
 	it("starts, renders and finishes with completion persistence", async () => {
 		const el = document.createElement("button");
 		el.id = "target";

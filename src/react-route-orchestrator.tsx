@@ -17,7 +17,6 @@ import {
 	chainAutoMatches,
 	loadTours,
 	startAutoMatches,
-	unbindTourTriggers,
 } from "./orchestrator";
 
 /** Props for {@link RouteOrchestrator}. */
@@ -63,12 +62,11 @@ export function RouteOrchestrator({
 	// so `trigger: 'click'` tours and `data-wt-start` elements work. Idempotent under
 	// React StrictMode's double-invoke.
 	useEffect(() => {
-		bindTourTriggers();
-		return () => unbindTourTriggers();
+		return bindTourTriggers();
 	}, []);
 
 	useEffect(() => {
-		let cancelled = false;
+		const controller = new AbortController();
 		(async () => {
 			recordDebug("react", "route-effect", pathname, { chain, firstOnly });
 			if (dynamicModule) {
@@ -80,18 +78,25 @@ export function RouteOrchestrator({
 					});
 				}
 			}
+			if (controller.signal.aborted) return;
 			if (chain) {
-				const { ids } = await chainAutoMatches(pathname);
-				if (!cancelled && ids.length && onStartIds) onStartIds(ids);
+				const { ids } = await chainAutoMatches(pathname, controller.signal);
+				if (!controller.signal.aborted && ids.length && onStartIds)
+					onStartIds(ids);
 				recordDebug("react", "chain-result", pathname, { ids });
 			} else {
-				const started = await startAutoMatches({ pathname, firstOnly });
-				if (!cancelled && started.length && onStartIds) onStartIds(started);
+				const started = await startAutoMatches({
+					pathname,
+					firstOnly,
+					signal: controller.signal,
+				});
+				if (!controller.signal.aborted && started.length && onStartIds)
+					onStartIds(started);
 				recordDebug("react", "start-result", pathname, { ids: started });
 			}
 		})();
 		return () => {
-			cancelled = true;
+			controller.abort();
 			recordDebug("react", "route-effect-cleanup", pathname);
 		};
 	}, [pathname, firstOnly, chain, dynamicModule, onStartIds]);

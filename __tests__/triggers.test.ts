@@ -42,6 +42,27 @@ function activeIds() {
 }
 
 describe("click triggers", () => {
+	it("keeps shared bindings active and observes trigger events registered later", () => {
+		addTarget("late-trigger-target");
+		const trigger = document.createElement("button");
+		trigger.id = "late-trigger";
+		document.body.appendChild(trigger);
+		const releaseFirst = bindTourTriggers();
+		const releaseSecond = bindTourTriggers();
+		registerTour({
+			id: "late-custom-event",
+			match: "/x",
+			trigger: "click",
+			triggerEvent: "pointerdown",
+			triggerSelector: "#late-trigger",
+			steps: [{ selector: "#late-trigger-target", waitMs: 0 }],
+		});
+		releaseFirst();
+		trigger.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+		expect(activeIds()).toContain("late-custom-event");
+		releaseSecond();
+	});
+
 	it("starts a tour when a triggerSelector element is clicked", () => {
 		addTarget("t");
 		const btn = document.createElement("button");

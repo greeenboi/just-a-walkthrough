@@ -45,6 +45,30 @@ import { recordDebug } from "./debug";
 // Runtime guard for SSR / non-DOM environments (e.g. during server rendering or certain test contexts)
 const hasDOM = typeof window !== "undefined" && typeof document !== "undefined";
 
+const bodyScrollLocks = new WeakMap<
+	HTMLElement,
+	{ count: number; overflow: string }
+>();
+
+function lockBodyScroll(body: HTMLElement) {
+	const lock = bodyScrollLocks.get(body);
+	if (lock) {
+		lock.count++;
+		return;
+	}
+	bodyScrollLocks.set(body, { count: 1, overflow: body.style.overflow });
+	body.style.overflow = "hidden";
+}
+
+function unlockBodyScroll(body: HTMLElement) {
+	const lock = bodyScrollLocks.get(body);
+	if (!lock) return;
+	lock.count--;
+	if (lock.count > 0) return;
+	if (body.style.overflow === "hidden") body.style.overflow = lock.overflow;
+	bodyScrollLocks.delete(body);
+}
+
 /**
  * Logical color roles used by the `shadcn` theme. Each maps to a shadcn/ui design-token
  * CSS custom property (overridable via {@link WalkthroughOptions.themeVars}).
@@ -312,6 +336,10 @@ export class Walkthrough {
 	private keyHandler = (e: KeyboardEvent) => this.onKey(e);
 	private mutationObserver?: MutationObserver;
 	private focusTrapDisposer?: () => void;
+	private navigationVersion = 0;
+	private targetClickCleanup?: () => void;
+	private previouslyFocused: HTMLElement | null = null;
+	private scrollLockBody?: HTMLElement;
 
 	/**
 	 * Create a new walkthrough.
@@ -319,6 +347,23 @@ export class Walkthrough {
 	 * @param options Optional configuration.
 	 */
 	constructor(steps: WalkthroughStep[], options: WalkthroughOptions = {}) {
+		for (const [index, step] of steps.entries()) {
+			if (!step || typeof step.selector !== "string" || !step.selector.trim()) {
+				throw new TypeError(
+					`Walkthrough step ${index + 1} requires a non-empty selector`,
+				);
+			}
+			if (hasDOM) {
+				try {
+					document.querySelector(step.selector);
+				} catch (error) {
+					throw new TypeError(
+						`Invalid selector in walkthrough step ${index + 1}: ${step.selector}`,
+						{ cause: error },
+					);
+				}
+			}
+		}
 		this.steps = steps.map((s) => ({ ...s }));
 		this.opts = {
 			backdropOpacity: options.backdropOpacity ?? 0.55,
@@ -374,6 +419,10 @@ export class Walkthrough {
 			return;
 		}
 		this.active = true;
+		this.previouslyFocused =
+			document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		__registerActive(this);
 		this.buildDom();
 		recordDebug("walkthrough", "start", this.opts.tourId || "<anon>", {
@@ -382,7 +431,10 @@ export class Walkthrough {
 			resume: this.opts.resume,
 			persist: this.opts.persistProgress,
 		});
-		if (!this.opts.allowBodyScroll) document.body.style.overflow = "hidden";
+		if (!this.opts.allowBodyScroll) {
+			this.scrollLockBody = document.body;
+			lockBodyScroll(this.scrollLockBody);
+		}
 		if (hasDOM) {
 			window.addEventListener("resize", this.resizeHandler, { passive: true });
 			window.addEventListener("scroll", this.scrollHandler, true);
@@ -418,11 +470,14 @@ export class Walkthrough {
 	 */
 	async go(i: number): Promise<void> {
 		if (!this.active) return;
+		const version = ++this.navigationVersion;
+		this.clearTargetClickListener();
 		if (i < 0 || i >= this.steps.length) return this.finish();
 		// after previous
 		if (this.index >= 0) {
 			const prev = this.steps[this.index];
 			if (prev.afterStep) await prev.afterStep();
+			if (!this.isCurrentNavigation(version)) return;
 		}
 		this.index = i;
 		recordDebug("walkthrough", "step", this.opts.tourId || "<anon>", {
@@ -433,7 +488,11 @@ export class Walkthrough {
 		__emitActive();
 		const step = this.steps[this.index];
 		if (step.beforeStep) await step.beforeStep();
-		step._el = await this.resolveElement(step);
+		if (!this.isCurrentNavigation(version)) return;
+		step._el = await this.resolveElement(step, () =>
+			this.isCurrentNavigation(version),
+		);
+		if (!this.isCurrentNavigation(version)) return;
 		if (!step._el) {
 			recordDebug(
 				"walkthrough",
@@ -455,6 +514,15 @@ export class Walkthrough {
 		});
 		this.renderStep(step);
 		this.saveProgress();
+	}
+
+	private isCurrentNavigation(version: number): boolean {
+		return this.active && this.navigationVersion === version;
+	}
+
+	private clearTargetClickListener() {
+		this.targetClickCleanup?.();
+		this.targetClickCleanup = undefined;
 	}
 
 	/** Advance to next step. */
@@ -505,6 +573,7 @@ export class Walkthrough {
 	 */
 	private async resolveElement(
 		step: InternalStep,
+		isCurrent: () => boolean,
 	): Promise<HTMLElement | null> {
 		const waitMs = Math.max(
 			0,
@@ -512,6 +581,7 @@ export class Walkthrough {
 		);
 		// Fast path: no waiting requested -> single immediate lookup
 		if (waitMs === 0) {
+			if (!isCurrent()) return null;
 			return (
 				(document.querySelector(step.selector) as HTMLElement | null) || null
 			);
@@ -519,6 +589,7 @@ export class Walkthrough {
 		const deadline = Date.now() + waitMs;
 		const poll = Math.max(1, this.opts.stepPollIntervalMs);
 		while (Date.now() <= deadline) {
+			if (!isCurrent()) return null;
 			const el = document.querySelector(step.selector) as HTMLElement | null;
 			if (el) return el;
 			await new Promise((r) => setTimeout(r, poll));
@@ -736,10 +807,12 @@ export class Walkthrough {
 		}
 		if (this.opts.advanceOnTargetClick) {
 			const listener = () => {
-				step._el?.removeEventListener("click", listener);
-				this.next();
+				this.clearTargetClickListener();
+				void this.next();
 			};
-			step._el.addEventListener("click", listener, { once: true });
+			step._el.addEventListener("click", listener);
+			this.targetClickCleanup = () =>
+				step._el?.removeEventListener("click", listener);
 		}
 	}
 
@@ -972,7 +1045,22 @@ export class Walkthrough {
 
 	/** Keyboard handler for global navigation / dismissal keys. */
 	private onKey(e: KeyboardEvent) {
-		if (!this.active) return;
+		if (!this.active || e.defaultPrevented) return;
+		const target = e.target;
+		if (!(target instanceof Node)) return;
+		const targetElement =
+			target instanceof Element ? target : target.parentElement;
+		if (
+			targetElement?.closest(
+				"input, textarea, select, [contenteditable='true'], [role='combobox']",
+			)
+		)
+			return;
+		if (
+			e.key === "Enter" &&
+			targetElement?.closest("button, a[href], [role='button']")
+		)
+			return;
 		switch (e.key) {
 			case "Escape":
 				this.skip("esc");
@@ -991,7 +1079,12 @@ export class Walkthrough {
 	private cleanup() {
 		if (!this.active) return;
 		this.active = false;
-		if (!this.opts.allowBodyScroll) document.body.style.overflow = "";
+		this.navigationVersion++;
+		this.clearTargetClickListener();
+		if (this.scrollLockBody) {
+			unlockBodyScroll(this.scrollLockBody);
+			this.scrollLockBody = undefined;
+		}
 		if (hasDOM) {
 			window.removeEventListener("resize", this.resizeHandler);
 			window.removeEventListener("scroll", this.scrollHandler, true);
@@ -1000,6 +1093,8 @@ export class Walkthrough {
 		this.teardownFocusTrap();
 		this.mutationObserver?.disconnect();
 		if (this.root?.parentNode) this.root.parentNode.removeChild(this.root);
+		if (this.previouslyFocused?.isConnected) this.previouslyFocused.focus();
+		this.previouslyFocused = null;
 		recordDebug("walkthrough", "cleanup", this.opts.tourId || "<anon>", {
 			index: this.index,
 		});
@@ -1105,6 +1200,9 @@ export class Walkthrough {
 	 * regressions (e.g. a negative `stepWaitMs` or a zero poll interval tight loop).
 	 */
 	updateOptions(partial: Partial<WalkthroughOptions>) {
+		const allowBodyScrollChanged =
+			partial.allowBodyScroll !== undefined &&
+			partial.allowBodyScroll !== this.opts.allowBodyScroll;
 		const themeChanged =
 			partial.theme !== undefined && partial.theme !== this.opts.theme;
 		const clean: Record<string, unknown> = {};
@@ -1118,6 +1216,15 @@ export class Walkthrough {
 		// Re-apply constructor clamping.
 		this.opts.stepWaitMs = Math.max(0, this.opts.stepWaitMs);
 		this.opts.stepPollIntervalMs = Math.max(0, this.opts.stepPollIntervalMs);
+		if (this.active && allowBodyScrollChanged) {
+			if (this.opts.allowBodyScroll && this.scrollLockBody) {
+				unlockBodyScroll(this.scrollLockBody);
+				this.scrollLockBody = undefined;
+			} else if (!this.opts.allowBodyScroll && !this.scrollLockBody) {
+				this.scrollLockBody = document.body;
+				lockBodyScroll(this.scrollLockBody);
+			}
+		}
 		recordDebug("walkthrough", "update-options", this.opts.tourId || "<anon>", {
 			keys: Object.keys(clean),
 			themeChanged,
