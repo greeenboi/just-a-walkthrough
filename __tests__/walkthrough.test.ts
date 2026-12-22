@@ -18,6 +18,70 @@ afterEach(() => {
 });
 
 describe("Walkthrough basic behavior", () => {
+	it("shows localized progress and navigation labels", async () => {
+		const one = document.createElement("div");
+		one.id = "localized-one";
+		const two = document.createElement("div");
+		two.id = "localized-two";
+		document.body.append(one, two);
+		const wt = new Walkthrough(
+			[{ selector: "#localized-one" }, { selector: "#localized-two" }],
+			{
+				stepWaitMs: 0,
+				scrollIntoView: false,
+				labels: {
+					progress: (current, total) => `Etape ${current}/${total}`,
+					next: "Continuer",
+					done: "Terminer",
+				},
+			},
+		);
+		await wt.start();
+		expect(document.querySelector(".wt-progress")?.textContent).toContain(
+			"Etape 1/2",
+		);
+		expect(
+			document.querySelector(".wt-progress")?.getAttribute("aria-valuenow"),
+		).toBe("1");
+		expect(
+			document.querySelector(".wt-tooltip button:last-child")?.textContent,
+		).toBe("Continuer");
+		expect(
+			document.querySelector(".wt-tooltip")?.getAttribute("style"),
+		).toContain("max-width");
+		await wt.next();
+		expect(
+			document.querySelector(".wt-tooltip button:last-child")?.textContent,
+		).toBe("Terminer");
+		wt.finish();
+	});
+
+	it("restores focus and leaves keyboard input to form controls", async () => {
+		const trigger = document.createElement("button");
+		trigger.textContent = "Launch";
+		const one = document.createElement("div");
+		one.id = "focus-one";
+		const two = document.createElement("div");
+		two.id = "focus-two";
+		document.body.append(trigger, one, two);
+		trigger.focus();
+		const wt = new Walkthrough(
+			[{ selector: "#focus-one" }, { selector: "#focus-two" }],
+			{ stepWaitMs: 0, scrollIntoView: false },
+		);
+		await wt.start();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const input = document.createElement("input");
+		document.querySelector(".wt-tooltip")?.appendChild(input);
+		input.focus();
+		input.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+		);
+		expect(wt.getCurrentIndex()).toBe(0);
+		wt.finish();
+		expect(document.activeElement).toBe(trigger);
+	});
+
 	it("preserves body overflow while multiple tours hold the scroll lock", async () => {
 		const one = document.createElement("div");
 		one.id = "lock-one";

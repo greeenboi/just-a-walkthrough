@@ -106,6 +106,26 @@ Persistence options (when `persistProgress: true` & `tourId` set):
 - Saves `{ index, completed }` in `localStorage` under `__walkthrough:<tourId>`
 - Resumes if not completed and `resume !== false`
 
+## Progress and localization
+
+The built-in tooltip shows a progress indicator and supports custom labels for localized
+navigation. The `progress` formatter receives 1-based current and total step counts:
+
+```ts
+startWalkthrough(steps, {
+  labels: {
+    back: 'Précédent',
+    skip: 'Passer',
+    next: 'Suivant',
+    done: 'Terminer',
+    progress: (current, total) => `Étape ${current} sur ${total}`,
+  },
+});
+```
+
+The built-in tooltip constrains its size to the viewport, restores focus when the tour
+ends, and avoids treating form-field keyboard input as tour navigation.
+
 ## Theming
 
 Choose a `theme` in `WalkthroughOptions`:

@@ -41,6 +41,29 @@ function findButton(
 }
 
 describe("WalkthroughDevPanel", () => {
+	it("shows start errors instead of silently swallowing them", async () => {
+		clearTours();
+		registerTours([
+			{
+				id: "invalid-panel-tour",
+				match: "/unused",
+				trigger: "manual",
+				steps: [{ selector: "[" }],
+			},
+		]);
+		const root = document.createElement("div");
+		document.body.appendChild(root);
+		const reactRoot = ReactDOM.createRoot(root);
+		reactRoot.render(<WalkthroughDevPanel pathname="/unused" />);
+		await waitFor(() => !!findButton(root, "start"));
+		findButton(root, "start")?.click();
+		await waitFor(() => !!root.querySelector('[role="alert"]'));
+		expect(root.querySelector('[role="alert"]')?.textContent).toContain(
+			"Invalid selector",
+		);
+		reactRoot.unmount();
+	});
+
 	it("lists tours and can start matches / reset", async () => {
 		clearTours();
 		const tEl = document.createElement("div");

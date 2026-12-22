@@ -63,6 +63,7 @@ export function WalkthroughDevPanel({
 	chainMatches,
 }: DevPanelProps) {
 	const [version, setVersion] = useState(0);
+	const [actionError, setActionError] = useState<string | null>(null);
 	const [tab, setTab] = useState<Tab>("tours");
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -116,15 +117,23 @@ export function WalkthroughDevPanel({
 		(typeof window !== "undefined" ? window.location.pathname : "/");
 
 	const runMatches = async () => {
-		if (chainMatches) await chainAutoMatches(effectivePathname);
-		else await startAutoMatches({ pathname: effectivePathname });
+		setActionError(null);
+		try {
+			if (chainMatches) await chainAutoMatches(effectivePathname);
+			else await startAutoMatches({ pathname: effectivePathname });
+		} catch (error) {
+			setActionError(error instanceof Error ? error.message : String(error));
+		}
 		forceRefresh();
 	};
 
 	const handleStart = (id: string) => {
+		setActionError(null);
 		try {
 			startTourById(id);
-		} catch {}
+		} catch (error) {
+			setActionError(error instanceof Error ? error.message : String(error));
+		}
 		forceRefresh();
 	};
 
@@ -165,6 +174,7 @@ export function WalkthroughDevPanel({
 					fontFamily: "ui-sans-serif, system-ui, sans-serif",
 					cursor: "pointer",
 					boxShadow: "0 4px 12px rgba(0,0,0,0.5)",
+					maxWidth: "calc(100vw - 32px)",
 					...style,
 				}}
 				title="Expand walkthrough dev panel"
@@ -182,7 +192,9 @@ export function WalkthroughDevPanel({
 				bottom: 16,
 				right: 16,
 				width: tab === "wireframe" ? 520 : 340,
-				maxHeight: "70vh",
+				maxWidth: "calc(100vw - 32px)",
+				maxHeight: "min(70vh, calc(100dvh - 32px))",
+				boxSizing: "border-box",
 				overflow: "auto",
 				background: "#111",
 				color: "#fff",
@@ -228,6 +240,7 @@ export function WalkthroughDevPanel({
 						key={t}
 						type="button"
 						onClick={() => setTab(t)}
+						aria-pressed={tab === t}
 						style={{
 							...smallBtn,
 							flex: 1,
@@ -239,6 +252,12 @@ export function WalkthroughDevPanel({
 					</button>
 				))}
 			</div>
+
+			{actionError && (
+				<div role="alert" style={{ color: "#fca5a5", marginBottom: 8 }}>
+					{actionError}
+				</div>
+			)}
 
 			{/* Actions */}
 			<div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
