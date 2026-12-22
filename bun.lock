@@ -4,16 +4,16 @@
   "workspaces": {
     "": {
       "name": "react-walkthrough",
-      "dependencies": {
-        "@types/jsdom": "^21.1.7",
-      },
       "devDependencies": {
         "@biomejs/biome": "2.6.11",
+        "@types/jsdom": "^21.1.7",
         "@types/react": "^19.3.4",
         "@types/react-dom": "^19.3.0",
         "@vitest/coverage-istanbul": "3.2.4",
         "@vitest/ui": "^3.2.7",
         "jsdom": "^24.0.0",
+        "react": "19.1.1",
+        "react-dom": "19.1.1",
         "rimraf": "^5.0.5",
         "typescript": "~5.8.3",
         "vite": "^7.3.8",
@@ -23,6 +23,10 @@
         "react": ">=18",
         "react-dom": ">=18",
       },
+      "optionalPeers": [
+        "react",
+        "react-dom",
+      ],
     },
   },
   "packages": {
@@ -440,7 +444,7 @@
 
     "querystringify": ["querystringify@2.2.0", "", {}, "sha512-FIqgj2EUvTa7R50u0rGsyTftzjYmv/a3hO345bZNrqabNqjtgiDMgmo4mkUjd+nzU5oF3dClKqFIPUKybUyqoQ=="],
 
-    "react": ["react@19.3.1", "", {}, "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="],
+    "react": ["react@19.1.1", "", {}, "sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ=="],
 
     "react-dom": ["react-dom@19.1.1", "", { "dependencies": { "scheduler": "^0.26.0" }, "peerDependencies": { "react": "^19.1.1" } }, "sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw=="],
 

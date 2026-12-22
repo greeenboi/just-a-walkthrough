@@ -31,4 +31,8 @@ jobs:
     - name: run test
       run: |
         npm run test:ci
+
+    - name: build and verify package exports
+      run: |
+        npm run test:package
         

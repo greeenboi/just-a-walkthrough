@@ -46,10 +46,16 @@ pnpm add just-a-walkthrough
 yarn add just-a-walkthrough
 ```
 
+Framework-neutral applications should import from `just-a-walkthrough/core` so React
+is not loaded. React integrations are available from `just-a-walkthrough/react`; the
+root import remains available for compatibility and includes those integrations.
+React applications using that entry point or `/react` should provide React 18+ and
+React DOM as peer dependencies.
+
 ## Quick Start (Vanilla)
 
 ```ts
-import { startWalkthrough } from 'just-a-walkthrough';
+import { startWalkthrough } from 'just-a-walkthrough/core';
 
 startWalkthrough([
   { selector: '#hero-cta', title: 'Welcome', content: 'Click here to begin.' },
@@ -61,7 +67,7 @@ startWalkthrough([
 
 ```tsx
 import { useEffect } from 'react';
-import { startWalkthrough } from 'just-a-walkthrough';
+import { startWalkthrough } from 'just-a-walkthrough/core';
 
 export function Onboard() {
   useEffect(() => {
@@ -78,7 +84,7 @@ export function Onboard() {
 ## Orchestrator (Route-based Tours)
 
 ```ts
-import { registerTours, startAutoMatches } from 'just-a-walkthrough';
+import { registerTours, startAutoMatches } from 'just-a-walkthrough/core';
 
 registerTours([
   { id: 'home-tour', match: '/home', steps: [ { selector: '#welcome', title: 'Hi!' } ] },
@@ -175,7 +181,7 @@ If you prefer `theme: 'tailwind'` (utility classes), add the library to your Tai
 ## Chain Multiple Tours
 
 ```ts
-import { WalkthroughChain } from 'just-a-walkthrough';
+import { WalkthroughChain } from 'just-a-walkthrough/core';
 new WalkthroughChain([
   { id: 'a', steps: [ { selector: '#x' } ] },
   { id: 'b', steps: [ { selector: '#y' } ], options: { persistProgress: true, tourId: 'b' } }
@@ -226,7 +232,7 @@ If you want automatic starting of registered route-based tours when the location
 
 ```tsx
 import { RouteOrchestrator } from 'just-a-walkthrough/react';
-import { registerTours } from 'just-a-walkthrough';
+import { registerTours } from 'just-a-walkthrough/core';
 
 registerTours([
   { id: 'home-tour', match: '/home', trigger: 'auto', steps: [ { selector: '#home-title', title: 'Home' } ] },
@@ -282,7 +288,7 @@ registerTour({
 **React helpers:**
 
 ```tsx
-import { TourTrigger, useTourTrigger } from 'just-a-walkthrough';
+import { TourTrigger, useTourTrigger } from 'just-a-walkthrough/react';
 
 <TourTrigger tourId="help">Take the tour</TourTrigger>;
 // or

@@ -3,14 +3,18 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
 	build: {
+		copyPublicDir: false,
 		lib: {
-			entry: path.resolve(__dirname, "src/index.ts"),
+			entry: {
+				"react-walkthrough": path.resolve(__dirname, "src/index.ts"),
+				core: path.resolve(__dirname, "src/core.ts"),
+				react: path.resolve(__dirname, "src/react.ts"),
+				debug: path.resolve(__dirname, "src/debug.ts"),
+			},
 			name: "WalkthroughLib",
 			formats: ["es", "cjs"],
-			fileName: (format) =>
-				format === "es"
-					? "react-walkthrough.esm.js"
-					: "react-walkthrough.cjs.js",
+			fileName: (format, entryName) =>
+				`${entryName}.${format === "es" ? "js" : "cjs"}`,
 		},
 		sourcemap: true,
 		minify: true,
